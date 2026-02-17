@@ -39,7 +39,11 @@ const server = net.createServer((socket) => {
             const filename = path.split("/files/")[1];
             const fullPath = pathModule.join(directory, filename);
 
-            if (fs.existsSync(fullPath)) {
+            if (request.startsWith("POST")) {
+                const body = request.split("\r\n\r\n")[1];
+                fs.writeFileSync(fullPath, body);
+                socket.write("HTTP/1.1 201 Created\r\n\r\n");
+            } else if (fs.existsSync(fullPath)) {
                 const content = fs.readFileSync(fullPath);
                 socket.write(
                     `HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: ${content.length}\r\n\r\n`

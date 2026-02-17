@@ -14,97 +14,132 @@ if (args[0] === "--directory") {
 
 const server = net.createServer((socket) => {
     socket.on("data", (data) => {
-        const request = data.toString();
-        const path = request.split(" ")[1];
+        const request = parseRequest(data);
+        const { method, path, headers, body, query } = request;
 
-        const lines = request.split("\r\n");
-        const connectionLine = lines.find((line) =>
-            line.toLowerCase().startsWith("connection:")
-        );
-        const connection = connectionLine
-            ? connectionLine.split(":")[1].trim().toLowerCase()
-            : "keep-alive";
+        const connection = headers["connection"]?.toLowerCase() || "keep-alive";
+        const responseHeaders = {
+            "Connection": connection,
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        };
+
+        if (method === "OPTIONS") {
+            sendResponse(socket, 204, "No Content", responseHeaders);
+            if (connection === "close") socket.end();
+            return;
+        }
 
         if (path === "/") {
-            socket.write(
-                connection === "close"
-                    ? "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
-                    : "HTTP/1.1 200 OK\r\n\r\n"
-            );
+            sendResponse(socket, 200, "OK", responseHeaders);
         } else if (path.startsWith("/echo/")) {
             const str = path.split("/echo/")[1];
+            const acceptEncoding = headers["accept-encoding"] || "";
 
-            const acceptEncodingLine = lines.find((line) =>
-                line.toLowerCase().startsWith("accept-encoding:")
-            );
-
-            let shouldCompress = false;
-            if (acceptEncodingLine) {
-                const encodings = acceptEncodingLine
-                    .split(":")[1]
-                    .split(",")
-                    .map((e) => e.trim());
-                if (encodings.includes("gzip")) {
-                    shouldCompress = true;
-                }
-            }
-
-            const connectionHeader =
-                connection === "close" ? "Connection: close\r\n" : "";
-
-            if (shouldCompress) {
+            if (acceptEncoding.includes("gzip")) {
                 const compressed = zlib.gzipSync(str);
-                socket.write(
-                    `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n${connectionHeader}Content-Length: ${compressed.length}\r\n\r\n`
-                );
-                socket.write(compressed);
+                responseHeaders["Content-Encoding"] = "gzip";
+                responseHeaders["Content-Type"] = "text/plain";
+                sendResponse(socket, 200, "OK", responseHeaders, compressed);
             } else {
-                socket.write(
-                    `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n${connectionHeader}Content-Length: ${str.length}\r\n\r\n${str}`
-                );
+                responseHeaders["Content-Type"] = "text/plain";
+                sendResponse(socket, 200, "OK", responseHeaders, str);
             }
         } else if (path === "/user-agent") {
-            const userAgentLine = lines.find((line) =>
-                line.toLowerCase().startsWith("user-agent:")
-            );
-            const userAgent = userAgentLine
-                ? userAgentLine.split(":")[1].trim()
-                : "";
+            const userAgent = headers["user-agent"] || "";
+            responseHeaders["Content-Type"] = "text/plain";
+            sendResponse(socket, 200, "OK", responseHeaders, userAgent);
+        } else if (path === "/protected") {
+            const authHeader = headers["authorization"];
+            if (authHeader && authHeader === "Basic YWRtaW46cGFzc3dvcmQ=") { // admin:password
+                responseHeaders["Content-Type"] = "text/plain";
+                sendResponse(socket, 200, "OK", responseHeaders, "Welcome admin!");
+            } else {
+                responseHeaders["WWW-Authenticate"] = 'Basic realm="Access to the staging site"';
+                sendResponse(socket, 401, "Unauthorized", responseHeaders, "Unauthorized");
+            }
+        } else if (path === "/set-cookie") {
+            responseHeaders["Set-Cookie"] = "mycookie=test; HttpOnly; Path=/";
+            sendResponse(socket, 200, "OK", responseHeaders, "Cookie set");
+        } else if (path === "/get-cookie") {
+            const cookieValue = request.cookies["mycookie"] || "not set";
+            responseHeaders["Content-Type"] = "text/plain";
+            sendResponse(socket, 200, "OK", responseHeaders, `Cookie value: ${cookieValue}`);
+        } else if (path === "/stream") {
+            responseHeaders["Transfer-Encoding"] = "chunked";
+            responseHeaders["Content-Type"] = "text/plain";
 
-            const connectionHeader =
-                connection === "close" ? "Connection: close\r\n" : "";
+            socket.write("HTTP/1.1 200 OK\r\n");
+            for (const [key, value] of Object.entries(responseHeaders)) {
+                socket.write(`${key}: ${value}\r\n`);
+            }
+            socket.write("\r\n");
 
-            socket.write(
-                `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n${connectionHeader}Content-Length: ${userAgent.length}\r\n\r\n${userAgent}`
-            );
+            const chunks = ["This", " is", " a", " chunked", " response."];
+            chunks.forEach((chunk) => {
+                socket.write(`${chunk.length.toString(16)}\r\n${chunk}\r\n`);
+            });
+            socket.write("0\r\n\r\n");
+        } else if (path === "/ws") {
+            if (headers["upgrade"] && headers["upgrade"].toLowerCase() === "websocket") {
+                const key = headers["sec-websocket-key"];
+                const acceptKey = require("crypto")
+                    .createHash("sha1")
+                    .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+                    .digest("base64");
+
+                const wsHeaders = {
+                    "Upgrade": "websocket",
+                    "Connection": "Upgrade",
+                    "Sec-WebSocket-Accept": acceptKey
+                };
+                sendResponse(socket, 101, "Switching Protocols", wsHeaders);
+            } else {
+                sendResponse(socket, 400, "Bad Request", responseHeaders);
+            }
         } else if (path.startsWith("/files/") && directory) {
             const filename = path.split("/files/")[1];
             const fullPath = pathModule.join(directory, filename);
 
-            const connectionHeader =
-                connection === "close" ? "Connection: close\r\n" : "";
-
-            if (request.startsWith("POST")) {
-                const body = request.split("\r\n\r\n")[1];
+            if (method === "POST") {
                 fs.writeFileSync(fullPath, body);
-                socket.write(
-                    `HTTP/1.1 201 Created\r\n${connectionHeader}\r\n`
-                );
+                sendResponse(socket, 201, "Created", responseHeaders);
             } else if (fs.existsSync(fullPath)) {
-                const content = fs.readFileSync(fullPath);
-                socket.write(
-                    `HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n${connectionHeader}Content-Length: ${content.length}\r\n\r\n`
-                );
-                socket.write(content);
+                let content = fs.readFileSync(fullPath);
+
+                // E-Tag
+                const etag = `"${content.length.toString(16)}-${pathModule.basename(fullPath)}"`;
+                responseHeaders["ETag"] = etag;
+
+                if (headers["if-none-match"] === etag) {
+                    sendResponse(socket, 304, "Not Modified", responseHeaders);
+                    return;
+                }
+
+                // Range
+                const rangeHeader = headers["range"];
+                if (rangeHeader && rangeHeader.startsWith("bytes=")) {
+                    const parts = rangeHeader.replace("bytes=", "").split("-");
+                    const start = parseInt(parts[0], 10);
+                    const end = parts[1] ? parseInt(parts[1], 10) : content.length - 1;
+
+                    if (start >= 0 && start < content.length && end >= start) {
+                        content = content.slice(start, end + 1);
+                        responseHeaders["Content-Range"] = `bytes ${start}-${end}/${fs.statSync(fullPath).size}`;
+                        responseHeaders["Content-Type"] = "application/octet-stream";
+                        sendResponse(socket, 206, "Partial Content", responseHeaders, content);
+                        return;
+                    }
+                }
+
+                responseHeaders["Content-Type"] = "application/octet-stream";
+                sendResponse(socket, 200, "OK", responseHeaders, content);
             } else {
-                socket.write(
-                    `HTTP/1.1 404 Not Found\r\n${connectionHeader}\r\n`
-                );
+                sendResponse(socket, 404, "Not Found", responseHeaders);
             }
         } else {
-            const connectionHeader =
-                connection === "close" ? "Connection: close\r\n" : "";
-            socket.write(`HTTP/1.1 404 Not Found\r\n${connectionHeader}\r\n`);
+            sendResponse(socket, 404, "Not Found", responseHeaders);
         }
 
         if (connection === "close") {
@@ -112,9 +147,68 @@ const server = net.createServer((socket) => {
         }
     });
 
+    socket.on("error", (err) => {
+        console.error("Socket error:", err);
+    });
+
     socket.on("close", () => {
         socket.end();
     });
 });
+
+function parseRequest(data) {
+    const requestString = data.toString();
+    const [headerSection, body] = requestString.split("\r\n\r\n");
+    const lines = headerSection.split("\r\n");
+    const [method, fullPath, version] = lines[0].split(" ");
+
+    const [path, queryString] = fullPath.split("?");
+    const query = {};
+    if (queryString) {
+        queryString.split("&").forEach(param => {
+            const [key, value] = param.split("=");
+            query[key] = decodeURIComponent(value || "");
+        });
+    }
+
+    const headers = {};
+    for (let i = 1; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line) continue;
+        const [key, value] = line.split(": ");
+        if (key) {
+            headers[key.toLowerCase()] = value;
+        }
+    }
+
+    const cookies = {};
+    if (headers["cookie"]) {
+        headers["cookie"].split(";").forEach(cookie => {
+            const [key, value] = cookie.split("=");
+            if (key) cookies[key.trim()] = (value || "").trim();
+        });
+    }
+
+    return { method, path, headers, body, query, cookies };
+}
+
+function sendResponse(socket, statusCode, statusText, headers, body = "") {
+    let response = `HTTP/1.1 ${statusCode} ${statusText}\r\n`;
+
+    if (body) {
+        headers["Content-Length"] = body.length;
+    }
+
+    for (const [key, value] of Object.entries(headers)) {
+        response += `${key}: ${value}\r\n`;
+    }
+
+    response += "\r\n";
+
+    socket.write(response);
+    if (body) {
+        socket.write(body);
+    }
+}
 
 server.listen(4221, "localhost");

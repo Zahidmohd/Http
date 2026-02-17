@@ -26,20 +26,28 @@ const server = net.createServer((socket) => {
                 line.toLowerCase().startsWith("accept-encoding:")
             );
 
-            let encodingHeader = "";
+            let shouldCompress = false;
             if (acceptEncodingLine) {
                 const encodings = acceptEncodingLine
                     .split(":")[1]
                     .split(",")
                     .map((e) => e.trim());
                 if (encodings.includes("gzip")) {
-                    encodingHeader = "Content-Encoding: gzip\r\n";
+                    shouldCompress = true;
                 }
             }
 
-            socket.write(
-                `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n${encodingHeader}Content-Length: ${str.length}\r\n\r\n${str}`
-            );
+            if (shouldCompress) {
+                const compressed = zlib.gzipSync(str);
+                socket.write(
+                    `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: ${compressed.length}\r\n\r\n`
+                );
+                socket.write(compressed);
+            } else {
+                socket.write(
+                    `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${str.length}\r\n\r\n${str}`
+                );
+            }
         } else if (path === "/user-agent") {
             const lines = request.split("\r\n");
             const userAgentLine = lines.find((line) =>

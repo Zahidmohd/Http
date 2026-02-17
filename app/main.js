@@ -1,7 +1,15 @@
 const net = require("net");
+const fs = require("fs");
+const pathModule = require("path");
 
 // You can use print statements as follows for debugging, they'll be visible when running tests.
 console.log("Logs from your program will appear here!");
+
+const args = process.argv.slice(2);
+let directory = null;
+if (args[0] === "--directory") {
+    directory = args[1];
+}
 
 const server = net.createServer((socket) => {
     socket.on("data", (data) => {
@@ -27,6 +35,19 @@ const server = net.createServer((socket) => {
             socket.write(
                 `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${userAgent.length}\r\n\r\n${userAgent}`
             );
+        } else if (path.startsWith("/files/") && directory) {
+            const filename = path.split("/files/")[1];
+            const fullPath = pathModule.join(directory, filename);
+
+            if (fs.existsSync(fullPath)) {
+                const content = fs.readFileSync(fullPath);
+                socket.write(
+                    `HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: ${content.length}\r\n\r\n`
+                );
+                socket.write(content);
+            } else {
+                socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+            }
         } else {
             socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
         }

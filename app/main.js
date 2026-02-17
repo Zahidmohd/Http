@@ -1,6 +1,7 @@
 const net = require("net");
 const fs = require("fs");
 const pathModule = require("path");
+const zlib = require("zlib");
 
 // You can use print statements as follows for debugging, they'll be visible when running tests.
 console.log("Logs from your program will appear here!");

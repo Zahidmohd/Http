@@ -20,8 +20,25 @@ const server = net.createServer((socket) => {
             socket.write("HTTP/1.1 200 OK\r\n\r\n");
         } else if (path.startsWith("/echo/")) {
             const str = path.split("/echo/")[1];
+
+            const lines = request.split("\r\n");
+            const acceptEncodingLine = lines.find((line) =>
+                line.toLowerCase().startsWith("accept-encoding:")
+            );
+
+            let encodingHeader = "";
+            if (acceptEncodingLine) {
+                const encodings = acceptEncodingLine
+                    .split(":")[1]
+                    .split(",")
+                    .map((e) => e.trim());
+                if (encodings.includes("gzip")) {
+                    encodingHeader = "Content-Encoding: gzip\r\n";
+                }
+            }
+
             socket.write(
-                `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${str.length}\r\n\r\n${str}`
+                `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n${encodingHeader}Content-Length: ${str.length}\r\n\r\n${str}`
             );
         } else if (path === "/user-agent") {
             const lines = request.split("\r\n");
